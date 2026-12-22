@@ -1,0 +1,287 @@
+name: Build Mods
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'ForWhomTheBellTolls/**'
+      - '.github/workflows/build.yml'
+  pull_request:
+    paths:
+      - 'ForWhomTheBellTolls/**'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+    inputs:
+      refresh_valheim_cache:
+        description: 'Force re-download of Valheim Managed assemblies'
+        type: boolean
+        default: false
+      force_republish:
+        description: 'Overwrite an existing GitHub Release tag if it already exists'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  BEPINEX_PACK_VERSION: "5.4.2360"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      pkg_name: ${{ steps.build_for_whom_the_bell_tolls.outputs.pkg_name }}
+      version: ${{ steps.build_for_whom_the_bell_tolls.outputs.version }}
+      dll_path: ${{ steps.build_for_whom_the_bell_tolls.outputs.dll_path }}
+      zip_path: ${{ steps.build_for_whom_the_bell_tolls.outputs.zip_path }}
+      src_changed: ${{ steps.build_for_whom_the_bell_tolls.outputs.src_changed }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Compute Valheim reference cache key
+        id: valheim-cache-key
+        env:
+          REFRESH_VALHEIM_CACHE: ${{ inputs.refresh_valheim_cache }}
+        run: |
+          set -euo pipefail
+          if [ "$REFRESH_VALHEIM_CACHE" = "true" ]; then
+            BUCKET="$GITHUB_RUN_ID"
+          else
+            BUCKET="$(date -u +%G-W%V)"
+          fi
+          echo "bucket=$BUCKET" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Valheim Managed reference assemblies
+        id: cache-valheim
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/refs/valheim_managed
+          key: valheim-managed-${{ steps.valheim-cache-key.outputs.bucket }}-v1
+
+      - name: Cache BepInEx reference assemblies
+        id: cache-bepinex
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/refs/bepinex_core
+          key: bepinex-${{ env.BEPINEX_PACK_VERSION }}-v1
+
+      - name: Download Valheim Managed assemblies (SteamCMD anonymous)
+        if: steps.cache-valheim.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lib32gcc-s1 curl ca-certificates unzip
+
+          STEAMCMD_DIR="${{ runner.temp }}/steamcmd"
+          SERVER_DIR="${{ runner.temp }}/valheim_server"
+          mkdir -p "$STEAMCMD_DIR" "$SERVER_DIR" "${{ runner.temp }}/refs/valheim_managed"
+
+          curl -fsSL --retry 3 --retry-all-errors \
+            https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz \
+            | tar -xz -C "$STEAMCMD_DIR"
+
+          # First run bootstraps SteamCMD self-update; loop downloads Valheim Dedicated Server (896660)
+          "$STEAMCMD_DIR/steamcmd.sh" +quit || true
+          STEAM_OK="false"
+          for attempt in 1 2 3; do
+            if "$STEAMCMD_DIR/steamcmd.sh" \
+              +force_install_dir "$SERVER_DIR" \
+              +login anonymous \
+              +app_update 896660 validate \
+              +quit; then
+              STEAM_OK="true"
+              break
+            fi
+            echo "SteamCMD attempt $attempt failed; retrying in 5s..."
+            sleep 5
+          done
+          if [ "$STEAM_OK" != "true" ]; then
+            echo "::error::SteamCMD failed to download Valheim Dedicated Server after 3 attempts."
+            exit 1
+          fi
+
+          cp "$SERVER_DIR"/valheim_server_Data/Managed/*.dll "${{ runner.temp }}/refs/valheim_managed/"
+          ls -la "${{ runner.temp }}/refs/valheim_managed/assembly_valheim.dll"
+
+      - name: Download BepInExPack_Valheim core assemblies
+        if: steps.cache-bepinex.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          BEPINEX_TMP="${{ runner.temp }}/bepinex_pack"
+          mkdir -p "$BEPINEX_TMP" "${{ runner.temp }}/refs/bepinex_core"
+
+          curl -fsSL --retry 3 --retry-all-errors \
+            "https://thunderstore.io/package/download/denikson/BepInExPack_Valheim/${BEPINEX_PACK_VERSION}/" \
+            -o "$BEPINEX_TMP/pack.zip"
+          unzip -q "$BEPINEX_TMP/pack.zip" -d "$BEPINEX_TMP/extracted"
+
+          cp "$BEPINEX_TMP"/extracted/BepInExPack_Valheim/BepInEx/core/*.dll "${{ runner.temp }}/refs/bepinex_core/"
+          ls -la "${{ runner.temp }}/refs/bepinex_core/BepInEx.dll" "${{ runner.temp }}/refs/bepinex_core/0Harmony.dll"
+
+      # =========================================================================
+      # Mod: ForWhomTheBellTolls
+      # When adding a new mod, add its folder to `on.*.paths` above and add
+      # corresponding Build/Package and Release steps below.
+      # =========================================================================
+
+      - name: Build and package ForWhomTheBellTolls
+        id: build_for_whom_the_bell_tolls
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+
+          MOD_DIR="ForWhomTheBellTolls"
+          PKG_NAME=$(jq -er '.name' "$MOD_DIR/manifest.json")
+          VERSION=$(jq -er '.version_number' "$MOD_DIR/manifest.json")
+
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid version_number '$VERSION' in $MOD_DIR/manifest.json (expected X.Y.Z)."
+            exit 1
+          fi
+
+          # Ensure PluginVersion in C# matches manifest.json version_number
+          CS_VERSION=$(sed -En 's/^[[:space:]]*public[[:space:]]+const[[:space:]]+string[[:space:]]+PluginVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p; T; q' "$MOD_DIR/src/ForWhomTheBellTolls.cs")
+          if [ -z "$CS_VERSION" ] || [ "$VERSION" != "$CS_VERSION" ]; then
+            echo "::error::Version mismatch in $MOD_DIR: manifest.json has '$VERSION' but PluginVersion in ForWhomTheBellTolls.cs is '$CS_VERSION'"
+            exit 1
+          fi
+
+          # Ensure manifest.json BepInExPack_Valheim dependency matches workflow BEPINEX_PACK_VERSION
+          MANIFEST_BEPINEX=$(jq -er '[.dependencies[] | select(startswith("denikson-BepInExPack_Valheim-"))][0] | sub("^denikson-BepInExPack_Valheim-"; "")' "$MOD_DIR/manifest.json")
+          if [ "$MANIFEST_BEPINEX" != "$BEPINEX_PACK_VERSION" ]; then
+            echo "::error::BepInExPack_Valheim version mismatch in $MOD_DIR: manifest.json declares '$MANIFEST_BEPINEX' but workflow BEPINEX_PACK_VERSION is '$BEPINEX_PACK_VERSION'"
+            exit 1
+          fi
+
+          dotnet build "$MOD_DIR/src/ForWhomTheBellTolls.csproj" -c Release \
+            -p:Version="$VERSION" \
+            -p:ValheimManagedDir="${{ runner.temp }}/refs/valheim_managed" \
+            -p:BepInExCoreDir="${{ runner.temp }}/refs/bepinex_core"
+
+          mkdir -p "dist/$MOD_DIR"
+          cp "$MOD_DIR/build/ForWhomTheBellTolls.dll" "dist/$MOD_DIR/ForWhomTheBellTolls.dll"
+
+          STAGE="${{ runner.temp }}/stage/$MOD_DIR"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp "$MOD_DIR/manifest.json" "$MOD_DIR/icon.png" "$MOD_DIR/README.md" "$STAGE/"
+          if [ -f "$MOD_DIR/CHANGELOG.md" ]; then
+            cp "$MOD_DIR/CHANGELOG.md" "$STAGE/"
+          fi
+          cp "$MOD_DIR/build/ForWhomTheBellTolls.dll" "$STAGE/"
+
+          ZIP_PATH="$PWD/dist/${PKG_NAME}-${VERSION}.zip"
+          (cd "$STAGE" && zip -qr "$ZIP_PATH" .)
+          echo "Packaged: $ZIP_PATH"
+          unzip -l "$ZIP_PATH"
+
+          SRC_CHANGED="false"
+          if [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            if git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null && [ -n "$(git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA" -- "$MOD_DIR/src/")" ]; then
+              SRC_CHANGED="true"
+            fi
+          fi
+
+          echo "pkg_name=$PKG_NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "dll_path=dist/$MOD_DIR/ForWhomTheBellTolls.dll" >> "$GITHUB_OUTPUT"
+          echo "zip_path=dist/${PKG_NAME}-${VERSION}.zip" >> "$GITHUB_OUTPUT"
+          echo "src_changed=$SRC_CHANGED" >> "$GITHUB_OUTPUT"
+
+      - name: Upload built DLLs and Thunderstore packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: valheim-mods-build
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download built DLLs and Thunderstore packages
+        uses: actions/download-artifact@v8
+        with:
+          name: valheim-mods-build
+          path: dist
+
+      - name: Publish GitHub Release for ForWhomTheBellTolls
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PKG_NAME: ${{ needs.build.outputs.pkg_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          DLL_PATH: ${{ needs.build.outputs.dll_path }}
+          ZIP_PATH: ${{ needs.build.outputs.zip_path }}
+          SRC_CHANGED: ${{ needs.build.outputs.src_changed }}
+          EVENT_NAME: ${{ github.event_name }}
+          FORCE_REPUBLISH: ${{ inputs.force_republish }}
+        run: |
+          set -euo pipefail
+          TAG="${PKG_NAME}-v${VERSION}"
+          TITLE="For Whom the Bell Tolls v${VERSION}"
+          NOTES=$(printf 'Automated build of **For Whom the Bell Tolls** v%s.\n\n### Downloads\n- `%s` — standalone plugin DLL for manual BepInEx installation\n- `%s` — Thunderstore / r2modman package archive\n' \
+            "$VERSION" "ForWhomTheBellTolls.dll" "${PKG_NAME}-${VERSION}.zip")
+
+          RELEASE_ERR="${RUNNER_TEMP}/release_check.err"
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" >/dev/null 2>"$RELEASE_ERR"; then
+            RELEASE_EXISTS="true"
+          elif grep -q "HTTP 404" "$RELEASE_ERR"; then
+            RELEASE_EXISTS="false"
+          else
+            echo "::error::Failed to query GitHub Release '${TAG}': $(cat "$RELEASE_ERR")"
+            exit 1
+          fi
+
+          if [ "$RELEASE_EXISTS" = "true" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FORCE_REPUBLISH" = "true" ]; then
+              echo "Force-republishing existing release $TAG..."
+              gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" \
+                -f sha="${GITHUB_SHA}" \
+                -F force=true
+              gh release upload "$TAG" "$DLL_PATH" "$ZIP_PATH" --clobber
+              gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+            else
+              if [ "$EVENT_NAME" = "push" ] && [ "$SRC_CHANGED" = "true" ]; then
+                echo "::warning::ForWhomTheBellTolls/src/ changed on main without a version bump; release '${TAG}' already exists. Bump version_number in ForWhomTheBellTolls/manifest.json and PluginVersion in ForWhomTheBellTolls/src/ForWhomTheBellTolls.cs to publish a new release."
+              fi
+              echo "Release $TAG already exists; skipping publish (trigger workflow_dispatch with force_republish=true to overwrite)."
+            fi
+          else
+            TAG_ERR="${RUNNER_TEMP}/tag_check.err"
+            if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>"$TAG_ERR"; then
+              echo "::error::Git tag 'refs/tags/${TAG}' already exists without a GitHub Release; refusing to attach new binaries to an existing commit."
+              exit 1
+            elif ! grep -q "HTTP 404" "$TAG_ERR"; then
+              echo "::error::Failed to check git tag 'refs/tags/${TAG}': $(cat "$TAG_ERR")"
+              exit 1
+            fi
+
+            echo "Creating release $TAG..."
+            gh release create "$TAG" "$DLL_PATH" "$ZIP_PATH" \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes "$NOTES"
+          fi

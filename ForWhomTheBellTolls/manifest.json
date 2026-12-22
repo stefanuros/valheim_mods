@@ -1,0 +1,9 @@
+{
+  "name": "ForWhomTheBellTolls",
+  "version_number": "1.0.0",
+  "website_url": "https://github.com/stefanuros/valheim_mods/tree/main/ForWhomTheBellTolls",
+  "description": "Plays a death bell and announces cause-of-death messages with an in-game volume slider.",
+  "dependencies": [
+    "denikson-BepInExPack_Valheim-5.4.2360"
+  ]
+}
