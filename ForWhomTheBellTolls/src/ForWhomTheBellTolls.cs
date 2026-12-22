@@ -10,6 +10,7 @@ using HarmonyLib;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Audio;
+using UnityEngine.Rendering;
 using UnityEngine.UI;
 
 namespace ForWhomTheBellTolls
@@ -36,8 +37,9 @@ namespace ForWhomTheBellTolls
         private const int MaxPrefabNameLength = 128;
         private const int MaxDisplayNameLength = 128;
 
-        // Defaults for creature-specific messages. They can be overridden by
-        // placing a creature_messages.txt file next to the plugin DLL.
+        // Defaults for creature-specific messages. Individual entries can be
+        // overridden via BepInEx/config/com.stefanuros.forwhomthebelltolls.creature_messages.txt
+        // (or a legacy creature_messages.txt next to the plugin DLL).
         private const string DefaultCreatureMessages = @"# For Whom the Bell Tolls: creature-specific death messages
 # Format:  PrefabName = message
 # {0} = dead player's name, {1} = creature's in-game name
@@ -281,10 +283,13 @@ BonemawSerpent = {0} was devoured by a Bonemaw Serpent
 
             LoadCreatureMessages();
 
-            _bellClip = LoadEmbeddedWav(BellResourceName, "ForWhomTheBellTollsBell");
-            if (_bellClip == null && Log != null)
+            if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Null)
             {
-                Log.LogError("The embedded death bell sound could not be loaded.");
+                _bellClip = LoadEmbeddedWav(BellResourceName, "ForWhomTheBellTollsBell");
+                if (_bellClip == null && Log != null)
+                {
+                    Log.LogError("The embedded death bell sound could not be loaded.");
+                }
             }
 
             _harmony = new Harmony(PluginGuid);
@@ -723,7 +728,8 @@ BonemawSerpent = {0} was devoured by a Bonemaw Serpent
                     : SafeFormat(_creatureMessage.Value, playerName, cause.AttackerName ?? string.Empty);
             }
 
-            if (_typeMessages.TryGetValue(cause.HitType, out ConfigEntry<string> typeMessage))
+            ConfigEntry<string> typeMessage;
+            if (_typeMessages.TryGetValue(cause.HitType, out typeMessage))
             {
                 return SafeFormat(typeMessage.Value, playerName, string.Empty);
             }
@@ -778,7 +784,8 @@ BonemawSerpent = {0} was devoured by a Bonemaw Serpent
             string candidate = prefab;
             while (!string.IsNullOrEmpty(candidate))
             {
-                if (_creatureMessages.TryGetValue(candidate, out string message))
+                string message;
+                if (_creatureMessages.TryGetValue(candidate, out message))
                 {
                     return message;
                 }
@@ -799,29 +806,68 @@ BonemawSerpent = {0} was devoured by a Bonemaw Serpent
         {
             _creatureMessages.Clear();
 
-            string[] lines = null;
+            ParseCreatureMessages(DefaultCreatureMessages.Split('\n'));
+
+            string configPath = !string.IsNullOrEmpty(Paths.ConfigPath)
+                ? Path.Combine(Paths.ConfigPath, PluginGuid + "." + CreatureMessagesFileName)
+                : null;
+            string pluginDirectory = Path.GetDirectoryName(Info.Location);
+            string legacyPath = !string.IsNullOrEmpty(pluginDirectory)
+                ? Path.Combine(pluginDirectory, CreatureMessagesFileName)
+                : null;
+
+            string candidatePath = null;
+            string loadedOverridePath = null;
+            string[] overrideLines = null;
             try
             {
-                string directory = Path.GetDirectoryName(Info.Location);
-                string path = Path.Combine(directory, CreatureMessagesFileName);
-                if (File.Exists(path))
+                if (configPath != null && File.Exists(configPath))
                 {
-                    lines = File.ReadAllLines(path);
+                    candidatePath = configPath;
+                }
+                else if (legacyPath != null && File.Exists(legacyPath))
+                {
+                    candidatePath = legacyPath;
+                }
+
+                if (candidatePath != null)
+                {
+                    overrideLines = File.ReadAllLines(candidatePath);
+                    loadedOverridePath = candidatePath;
                 }
             }
             catch (Exception ex)
             {
                 if (Log != null)
                 {
-                    Log.LogWarning("Couldn't read " + CreatureMessagesFileName + ": " + ex.Message);
+                    Log.LogWarning("Couldn't read " + (candidatePath ?? CreatureMessagesFileName) + ": " + ex.Message);
                 }
             }
 
-            if (lines == null)
+            int overriddenCount = 0;
+            if (overrideLines != null)
             {
-                lines = DefaultCreatureMessages.Split('\n');
+                overriddenCount = ParseCreatureMessages(overrideLines);
             }
 
+            if (Log != null)
+            {
+                if (loadedOverridePath != null)
+                {
+                    Log.LogInfo(
+                        "Loaded " + overriddenCount + " creature message override(s) from '" +
+                        loadedOverridePath + "' (" + _creatureMessages.Count + " total creature-specific death messages).");
+                }
+                else
+                {
+                    Log.LogInfo("Loaded " + _creatureMessages.Count + " creature-specific death messages.");
+                }
+            }
+        }
+
+        private int ParseCreatureMessages(string[] lines)
+        {
+            int count = 0;
             foreach (string rawLine in lines)
             {
                 string line = rawLine.Trim();
@@ -841,13 +887,11 @@ BonemawSerpent = {0} was devoured by a Bonemaw Serpent
                 if (prefab.Length > 0 && message.Length > 0)
                 {
                     _creatureMessages[prefab] = message;
+                    count++;
                 }
             }
 
-            if (Log != null)
-            {
-                Log.LogInfo("Loaded " + _creatureMessages.Count + " creature-specific death messages.");
-            }
+            return count;
         }
 
         private static string SafeFormat(string format, string name, string other)
@@ -876,7 +920,7 @@ BonemawSerpent = {0} was devoured by a Bonemaw Serpent
 
             MessageHud.instance.ShowMessage(
                 MessageHud.MessageType.Center,
-                message,
+                SanitizeMessage(message),
                 0,
                 null,
                 false,
@@ -1098,15 +1142,15 @@ BonemawSerpent = {0} was devoured by a Bonemaw Serpent
                 }
 
                 Type type = __instance.GetType();
-                Slider sfxSlider = AccessTools.Field(type, "m_sfxVolumeSlider")?.GetValue(__instance) as Slider;
+                Slider sfxSlider = GetFieldValue<Slider>(type, __instance, "m_sfxVolumeSlider");
                 if (sfxSlider == null)
                 {
                     LogSliderWarning("Could not find the Effects volume slider; Death Bell slider was not added.");
                     return;
                 }
 
-                Slider musicSlider = AccessTools.Field(type, "m_musicVolumeSlider")?.GetValue(__instance) as Slider;
-                Slider masterSlider = AccessTools.Field(type, "m_volumeSlider")?.GetValue(__instance) as Slider;
+                Slider musicSlider = GetFieldValue<Slider>(type, __instance, "m_musicVolumeSlider");
+                Slider masterSlider = GetFieldValue<Slider>(type, __instance, "m_volumeSlider");
                 Transform otherSlider = musicSlider != null
                     ? musicSlider.transform
                     : (masterSlider != null ? masterSlider.transform : null);
@@ -1143,7 +1187,7 @@ BonemawSerpent = {0} was devoured by a Bonemaw Serpent
                     return;
                 }
 
-                TMP_Text sfxValueText = AccessTools.Field(type, "m_sfxVolumeText")?.GetValue(__instance) as TMP_Text;
+                TMP_Text sfxValueText = GetFieldValue<TMP_Text>(type, __instance, "m_sfxVolumeText");
                 TMP_Text[] texts = rowClone.GetComponentsInChildren<TMP_Text>(true);
                 TMP_Text valueText = FindCloneOf(row, rowClone, sfxValueText);
                 TMP_Text labelText = null;
@@ -1325,6 +1369,12 @@ BonemawSerpent = {0} was devoured by a Bonemaw Serpent
             }
         }
 
+        private static T GetFieldValue<T>(Type type, object instance, string fieldName) where T : class
+        {
+            FieldInfo field = AccessTools.Field(type, fieldName);
+            return field != null ? field.GetValue(instance) as T : null;
+        }
+
         private static void LogSliderWarning(string message)
         {
             if (Log != null)
@@ -1429,6 +1479,11 @@ BonemawSerpent = {0} was devoured by a Bonemaw Serpent
                 }
 
                 AudioClip clip = AudioClip.Create(clipName, frameCount, channels, sampleRate, false);
+                if (clip == null)
+                {
+                    return null;
+                }
+
                 clip.SetData(samples, 0);
                 return clip;
             }

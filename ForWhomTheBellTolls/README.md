@@ -26,6 +26,7 @@ Running it alongside either one produces duplicate bells and death messages. Rem
 ```text
 ForWhomTheBellTolls/
 ├── README.md
+├── CHANGELOG.md                    # Release changelog
 ├── manifest.json                   # Thunderstore package manifest
 ├── icon.png                        # 256×256 Thunderstore icon
 └── src/                            # Source & build files
@@ -35,7 +36,7 @@ ForWhomTheBellTolls/
     └── death_bell.wav
 ```
 
-- `manifest.json` and `icon.png` — Thunderstore package metadata and `256×256` icon.
+- `manifest.json`, `icon.png`, and `CHANGELOG.md` — Thunderstore package metadata, `256×256` icon, and changelog.
 - `src/ForWhomTheBellTolls.cs` — BepInEx plugin (`com.stefanuros.forwhomthebelltolls`). It patches:
   - `Game.Start` to register the death notification RPC.
   - `Player.OnDeath` to build the death cause, play the bell, show the local message, and broadcast the cause.
@@ -66,11 +67,13 @@ Only "direct" hits (enemy hit, player hit, or undefined) use the attacker. A fal
 
 ### Creature-specific messages
 
-The built-in creature messages live in the DLL. To override them, place a `creature_messages.txt` file **next to the DLL**:
+The 58 built-in creature messages live in the DLL. To override specific entries or add missing creatures, create:
 
 ```text
-<profile>/BepInEx/plugins/ForWhomTheBellTolls/creature_messages.txt
+<profile>/BepInEx/config/com.stefanuros.forwhomthebelltolls.creature_messages.txt
 ```
+
+Keeping the file in `BepInEx/config/` ensures it survives mod manager updates and reinstalls, exports with profile share codes, and appears in r2modman / Thunderstore Mod Manager's Config Editor. For manual installs, a `creature_messages.txt` placed next to `ForWhomTheBellTolls.dll` is also checked as a fallback if the config file is not present.
 
 Format:
 
@@ -83,10 +86,11 @@ Boar = {0} was gored by a Boar
 GoblinKing = {0} was obliterated by Yagluth
 ```
 
+- Entries in the file override or add to the embedded defaults rather than replacing the entire list — you only need to include the creatures you want to customize or add.
 - Prefab names are matched case-insensitively.
 - If an exact prefab name is missing, trailing `_` segments are removed one at a time. For example, `Fenring_Cultist_Hildir` tries `Fenring_Cultist` before `Fenring`.
 - Creature entries take precedence over the generic `KilledByBoss` and `KilledByCreature` templates.
-- If no file is present, the embedded defaults are used.
+- If no override file is present, only the embedded defaults are used.
 
 The game log prints `Killed by creature prefab '...' (...)` whenever a creature kills a player. Use that line to find the prefab name for a missing entry.
 
@@ -129,9 +133,9 @@ dotnet build src/ForWhomTheBellTolls.csproj -c Release \
 
 ### Option 1: Thunderstore Mod Manager / r2modman (Recommended)
 
-Once published on Thunderstore, install **ForWhomTheBellTolls** directly from the mod manager (`BepInExPack_Valheim` is pulled in automatically).
+Install **ForWhomTheBellTolls** from Thunderstore in your mod manager (`BepInExPack_Valheim` is installed automatically).
 
-To install from [GitHub Releases](https://github.com/stefanuros/valheim_mods/releases) before then (with `BepInExPack_Valheim` already installed):
+Alternatively, to install from [GitHub Releases](https://github.com/stefanuros/valheim_mods/releases) (with `BepInExPack_Valheim` already installed):
 
 - Download `ForWhomTheBellTolls-<version>.zip` and import it via **Settings → Profile → Import local mod**.
 - Or download `ForWhomTheBellTolls.dll` (or build it locally to `build/ForWhomTheBellTolls.dll`) and copy it into `BepInEx/plugins/ForWhomTheBellTolls/` inside your profile folder:
@@ -192,7 +196,7 @@ The bell is routed through Valheim's GUI/SFX mixer, so it is also affected by th
 
 1. After launching modded Valheim, check `BepInEx/LogOutput.log` (in your profile folder or Valheim folder) for:
    - `Patched 6 game hook(s).`
-   - `Loaded 58 creature-specific death messages.` (the exact count depends on your `creature_messages.txt`)
+   - `Loaded 58 creature-specific death messages.` (or `Loaded <N> creature message override(s) from '...' (<total> total creature-specific death messages).` when an override file is present)
    - `Added the Death Bell volume slider to Valheim's Audio settings.`
    - `Routed the death bell to mixer group '...'` (once the bell first plays)
    - `Suppressed Valheim's built-in death message while showing the mod's own.` (once you die)
@@ -204,6 +208,9 @@ If a death shows `UnknownCause`, check the log for `No message for hit type '...
 
 ## Uninstalling
 
-Delete the `BepInEx/plugins/ForWhomTheBellTolls/` folder and, if you like, `BepInEx/config/com.stefanuros.forwhomthebelltolls.cfg`.
+- **Thunderstore Mod Manager / r2modman:** Uninstall or disable **ForWhomTheBellTolls** from the **Installed** tab in your mod manager.
+- **Manual install:** Delete the `BepInEx/plugins/ForWhomTheBellTolls/` folder.
 
-Deleting the mod also restores Valheim's built-in "YOU DIED!" center message.
+To also remove your saved settings and custom creature messages, delete `BepInEx/config/com.stefanuros.forwhomthebelltolls.cfg` and (if present) `BepInEx/config/com.stefanuros.forwhomthebelltolls.creature_messages.txt`.
+
+Removing the mod also restores Valheim's built-in "YOU DIED!" center message.

@@ -3,7 +3,7 @@
     <TargetFramework>netstandard2.1</TargetFramework>
     <AssemblyName>ForWhomTheBellTolls</AssemblyName>
     <RootNamespace>ForWhomTheBellTolls</RootNamespace>
-    <LangVersion>latest</LangVersion>
+    <LangVersion>5</LangVersion>
     <OutputPath>$(MSBuildThisFileDirectory)../build/</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateDependencyFile>false</GenerateDependencyFile>
