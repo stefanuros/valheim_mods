@@ -1,0 +1,136 @@
+name: Build Mods
+
+on:
+  push:
+    branches:
+      - main
+      - thunderstore-packaging
+    paths:
+      - '**/src/**'
+      - '**/manifest.json'
+      - '**/icon.png'
+      - '**/README.md'
+      - '.github/workflows/build.yml'
+  pull_request:
+    paths:
+      - '**/src/**'
+      - '**/manifest.json'
+      - '**/icon.png'
+      - '**/README.md'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+env:
+  BEPINEX_PACK_VERSION: "5.4.2360"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Cache Valheim and BepInEx reference assemblies
+        id: cache-refs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/refs/valheim_managed
+            ${{ runner.temp }}/refs/bepinex_core
+          key: valheim-refs-bepinex-${{ env.BEPINEX_PACK_VERSION }}-v1
+
+      - name: Download Valheim Managed assemblies (SteamCMD anonymous)
+        if: steps.cache-refs.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lib32gcc-s1 curl ca-certificates unzip
+
+          STEAMCMD_DIR="${{ runner.temp }}/steamcmd"
+          SERVER_DIR="${{ runner.temp }}/valheim_server"
+          mkdir -p "$STEAMCMD_DIR" "$SERVER_DIR" "${{ runner.temp }}/refs/valheim_managed"
+
+          curl -fsSL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar -xz -C "$STEAMCMD_DIR"
+
+          # First run bootstraps SteamCMD self-update; second downloads Valheim Dedicated Server (896660)
+          "$STEAMCMD_DIR/steamcmd.sh" +quit || true
+          "$STEAMCMD_DIR/steamcmd.sh" \
+            +force_install_dir "$SERVER_DIR" \
+            +login anonymous \
+            +app_update 896660 \
+            +quit
+
+          cp "$SERVER_DIR"/valheim_server_Data/Managed/*.dll "${{ runner.temp }}/refs/valheim_managed/"
+          ls -la "${{ runner.temp }}/refs/valheim_managed/assembly_valheim.dll"
+
+      - name: Download BepInExPack_Valheim core assemblies
+        if: steps.cache-refs.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          BEPINEX_TMP="${{ runner.temp }}/bepinex_pack"
+          mkdir -p "$BEPINEX_TMP" "${{ runner.temp }}/refs/bepinex_core"
+
+          curl -fsSL -L \
+            "https://thunderstore.io/package/download/denikson/BepInExPack_Valheim/${BEPINEX_PACK_VERSION}/" \
+            -o "$BEPINEX_TMP/pack.zip"
+          unzip -q "$BEPINEX_TMP/pack.zip" -d "$BEPINEX_TMP/extracted"
+
+          cp "$BEPINEX_TMP"/extracted/BepInExPack_Valheim/BepInEx/core/*.dll "${{ runner.temp }}/refs/bepinex_core/"
+          ls -la "${{ runner.temp }}/refs/bepinex_core/BepInEx.dll" "${{ runner.temp }}/refs/bepinex_core/0Harmony.dll"
+
+      - name: Build all mods and package Thunderstore zips
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          shopt -s nullglob
+          projects=(*/src/*.csproj)
+          if [ ${#projects[@]} -eq 0 ]; then
+            echo "No mod projects found matching */src/*.csproj"
+            exit 1
+          fi
+
+          for csproj in "${projects[@]}"; do
+            mod_dir="${csproj%%/src/*}"
+            echo "=== Building $mod_dir ($csproj) ==="
+
+            dotnet build "$csproj" -c Release \
+              -p:ValheimManagedDir="${{ runner.temp }}/refs/valheim_managed" \
+              -p:BepInExCoreDir="${{ runner.temp }}/refs/bepinex_core"
+
+            mkdir -p "dist/$mod_dir"
+            cp "$mod_dir"/build/*.dll "dist/$mod_dir/"
+
+            # Build Thunderstore upload zip if manifest.json and icon.png exist
+            if [ -f "$mod_dir/manifest.json" ] && [ -f "$mod_dir/icon.png" ]; then
+              version=$(jq -r '.version_number' "$mod_dir/manifest.json")
+              pkg_name=$(jq -r '.name' "$mod_dir/manifest.json")
+              stage="${{ runner.temp }}/stage/$mod_dir"
+              rm -rf "$stage"
+              mkdir -p "$stage"
+
+              cp "$mod_dir/manifest.json" "$mod_dir/icon.png" "$stage/"
+              [ -f "$mod_dir/README.md" ] && cp "$mod_dir/README.md" "$stage/"
+              [ -f "$mod_dir/CHANGELOG.md" ] && cp "$mod_dir/CHANGELOG.md" "$stage/"
+              cp "$mod_dir"/build/*.dll "$stage/"
+
+              zip_path="$PWD/dist/${pkg_name}-${version}.zip"
+              (cd "$stage" && zip -qr "$zip_path" .)
+              echo "Packaged Thunderstore zip: dist/${pkg_name}-${version}.zip"
+              unzip -l "$zip_path"
+            fi
+          done
+
+      - name: Upload built DLLs and Thunderstore packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: valheim-mods-build
+          path: dist/
+          if-no-files-found: error
