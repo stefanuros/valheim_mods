@@ -28,8 +28,6 @@ ForWhomTheBellTolls/
 ├── README.md
 ├── manifest.json                   # Thunderstore package manifest
 ├── icon.png                        # 256×256 Thunderstore icon
-├── build/
-│   └── ForWhomTheBellTolls.dll     # Compiled plugin
 └── src/                            # Source & build files
     ├── ForWhomTheBellTolls.cs
     ├── ForWhomTheBellTolls.csproj
@@ -37,16 +35,15 @@ ForWhomTheBellTolls/
     └── death_bell.wav
 ```
 
-- `build/ForWhomTheBellTolls.dll` — compiled plugin (`com.stefanuros.forwhomthebelltolls`) with `death_bell.wav` embedded.
 - `manifest.json` and `icon.png` — Thunderstore package metadata and `256×256` icon.
-- `src/ForWhomTheBellTolls.cs` — BepInEx plugin. It patches:
+- `src/ForWhomTheBellTolls.cs` — BepInEx plugin (`com.stefanuros.forwhomthebelltolls`). It patches:
   - `Game.Start` to register the death notification RPC.
   - `Player.OnDeath` to build the death cause, play the bell, show the local message, and broadcast the cause.
   - `Character.RPC_Damage` to remember the last hit taken by the local player, as a fallback when `m_lastHit` is unavailable.
   - `MessageHud.ShowMessage` to drop Valheim's built-in `$msg_youdied` center message while the mod's own message is shown.
   - `Valheim.SettingsGui.AudioSettings.Initialize` to clone the Effects slider row and add a **Death Bell** slider.
   - `Valheim.SettingsGui.AudioSettings.OnBack` so pressing Back reverts the Death Bell slider like the game's other audio sliders.
-- `src/ForWhomTheBellTolls.csproj` — optional `netstandard2.1` project file for building with the .NET SDK on Windows or Linux.
+- `src/ForWhomTheBellTolls.csproj` — optional `netstandard2.1` project file for building `build/ForWhomTheBellTolls.dll` with the .NET SDK on Windows or Linux.
 - `src/build.ps1` — PowerShell build script using Windows' built-in `csc.exe` (no .NET SDK required) to compile `build/ForWhomTheBellTolls.dll`.
 - `src/death_bell.wav` — 16-bit PCM WAV embedded into the DLL.
 
@@ -134,19 +131,20 @@ dotnet build src/ForWhomTheBellTolls.csproj -c Release \
 
 Once published on Thunderstore, install **ForWhomTheBellTolls** directly from the mod manager (`BepInExPack_Valheim` is pulled in automatically).
 
-To install manually into a mod manager profile from this repository:
+To install from [GitHub Releases](https://github.com/stefanuros/valheim_mods/releases) before then (with `BepInExPack_Valheim` already installed):
 
-1. Open **Settings → Locations → Browse profile folder**:
-   - **Thunderstore Mod Manager (Windows):** `%APPDATA%\Thunderstore Mod Manager\DataFolder\Valheim\profiles\<Profile>\`
-   - **r2modman (Windows):** `%APPDATA%\r2modmanPlus-local\Valheim\profiles\<Profile>\`
-   - **r2modman (Linux):** `~/.config/r2modmanPlus-local/Valheim/profiles/<Profile>/`
-   - **r2modman (Linux, Flatpak):** `~/.var/app/io.github.ebkr.r2modman/config/r2modmanPlus-local/Valheim/profiles/<Profile>/`
-2. Create `BepInEx/plugins/ForWhomTheBellTolls/` inside that profile folder and copy `build/ForWhomTheBellTolls.dll` into it.
-3. Launch Valheim using **Start modded** in the mod manager.
+- Download `ForWhomTheBellTolls-<version>.zip` and import it via **Settings → Profile → Import local mod**.
+- Or download `ForWhomTheBellTolls.dll` (or build it locally to `build/ForWhomTheBellTolls.dll`) and copy it into `BepInEx/plugins/ForWhomTheBellTolls/` inside your profile folder:
+  - **Thunderstore Mod Manager (Windows):** `%APPDATA%\Thunderstore Mod Manager\DataFolder\Valheim\profiles\<Profile>\`
+  - **r2modman (Windows):** `%APPDATA%\r2modmanPlus-local\Valheim\profiles\<Profile>\`
+  - **r2modman (Linux):** `~/.config/r2modmanPlus-local/Valheim/profiles/<Profile>/`
+  - **r2modman (Linux, Flatpak):** `~/.var/app/io.github.ebkr.r2modman/config/r2modmanPlus-local/Valheim/profiles/<Profile>/`
+
+Launch Valheim using **Start modded** in the mod manager.
 
 ### Option 2: Manual BepInEx Install (No Mod Manager)
 
-Copy `build/ForWhomTheBellTolls.dll` into `<Valheim directory>/BepInEx/plugins/ForWhomTheBellTolls/`, resulting in:
+Download `ForWhomTheBellTolls.dll` from [GitHub Releases](https://github.com/stefanuros/valheim_mods/releases) (or build it locally to `build/ForWhomTheBellTolls.dll`) and copy it into `<Valheim directory>/BepInEx/plugins/ForWhomTheBellTolls/`, resulting in:
 
 ```text
 <Valheim directory>/BepInEx/plugins/ForWhomTheBellTolls/ForWhomTheBellTolls.dll

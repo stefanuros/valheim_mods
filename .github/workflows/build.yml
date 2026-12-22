@@ -6,19 +6,20 @@ on:
       - main
       - thunderstore-packaging
     paths:
-      - '**/src/**'
-      - '**/manifest.json'
-      - '**/icon.png'
-      - '**/README.md'
+      - 'ForWhomTheBellTolls/**'
       - '.github/workflows/build.yml'
   pull_request:
     paths:
-      - '**/src/**'
-      - '**/manifest.json'
-      - '**/icon.png'
-      - '**/README.md'
+      - 'ForWhomTheBellTolls/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   BEPINEX_PACK_VERSION: "5.4.2360"
@@ -29,16 +30,18 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup .NET SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "8.0.x"
 
       - name: Cache Valheim and BepInEx reference assemblies
         id: cache-refs
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ runner.temp }}/refs/valheim_managed
@@ -85,51 +88,96 @@ jobs:
           cp "$BEPINEX_TMP"/extracted/BepInExPack_Valheim/BepInEx/core/*.dll "${{ runner.temp }}/refs/bepinex_core/"
           ls -la "${{ runner.temp }}/refs/bepinex_core/BepInEx.dll" "${{ runner.temp }}/refs/bepinex_core/0Harmony.dll"
 
-      - name: Build all mods and package Thunderstore zips
+      # =========================================================================
+      # Mod: ForWhomTheBellTolls
+      # When adding a new mod, add its folder to `on.*.paths` above and add
+      # corresponding Build/Package and Release steps below.
+      # =========================================================================
+
+      - name: Build and package ForWhomTheBellTolls
+        id: build_for_whom_the_bell_tolls
         run: |
           set -euo pipefail
-          mkdir -p dist
 
-          shopt -s nullglob
-          projects=(*/src/*.csproj)
-          if [ ${#projects[@]} -eq 0 ]; then
-            echo "No mod projects found matching */src/*.csproj"
+          MOD_DIR="ForWhomTheBellTolls"
+          PKG_NAME=$(jq -r '.name' "$MOD_DIR/manifest.json")
+          VERSION=$(jq -r '.version_number' "$MOD_DIR/manifest.json")
+
+          # Ensure PluginVersion in C# matches manifest.json version_number
+          CS_VERSION=$(sed -n 's/.*PluginVersion = "\([^"]*\)".*/\1/p' "$MOD_DIR/src/ForWhomTheBellTolls.cs" | head -n 1)
+          if [ "$VERSION" != "$CS_VERSION" ]; then
+            echo "::error::Version mismatch in $MOD_DIR: manifest.json has '$VERSION' but PluginVersion in ForWhomTheBellTolls.cs is '$CS_VERSION'"
             exit 1
           fi
 
-          for csproj in "${projects[@]}"; do
-            mod_dir="${csproj%%/src/*}"
-            echo "=== Building $mod_dir ($csproj) ==="
+          dotnet build "$MOD_DIR/src/ForWhomTheBellTolls.csproj" -c Release \
+            -p:ValheimManagedDir="${{ runner.temp }}/refs/valheim_managed" \
+            -p:BepInExCoreDir="${{ runner.temp }}/refs/bepinex_core"
 
-            dotnet build "$csproj" -c Release \
-              -p:ValheimManagedDir="${{ runner.temp }}/refs/valheim_managed" \
-              -p:BepInExCoreDir="${{ runner.temp }}/refs/bepinex_core"
+          mkdir -p "dist/$MOD_DIR"
+          cp "$MOD_DIR/build/ForWhomTheBellTolls.dll" "dist/$MOD_DIR/ForWhomTheBellTolls.dll"
 
-            mkdir -p "dist/$mod_dir"
-            cp "$mod_dir"/build/*.dll "dist/$mod_dir/"
+          STAGE="${{ runner.temp }}/stage/$MOD_DIR"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp "$MOD_DIR/manifest.json" "$MOD_DIR/icon.png" "$MOD_DIR/README.md" "$STAGE/"
+          [ -f "$MOD_DIR/CHANGELOG.md" ] && cp "$MOD_DIR/CHANGELOG.md" "$STAGE/"
+          cp "$MOD_DIR/build/ForWhomTheBellTolls.dll" "$STAGE/"
 
-            # Build Thunderstore upload zip if manifest.json and icon.png exist
-            if [ -f "$mod_dir/manifest.json" ] && [ -f "$mod_dir/icon.png" ]; then
-              version=$(jq -r '.version_number' "$mod_dir/manifest.json")
-              pkg_name=$(jq -r '.name' "$mod_dir/manifest.json")
-              stage="${{ runner.temp }}/stage/$mod_dir"
-              rm -rf "$stage"
-              mkdir -p "$stage"
+          ZIP_PATH="$PWD/dist/${PKG_NAME}-${VERSION}.zip"
+          (cd "$STAGE" && zip -qr "$ZIP_PATH" .)
+          echo "Packaged: $ZIP_PATH"
+          unzip -l "$ZIP_PATH"
 
-              cp "$mod_dir/manifest.json" "$mod_dir/icon.png" "$stage/"
-              [ -f "$mod_dir/README.md" ] && cp "$mod_dir/README.md" "$stage/"
-              [ -f "$mod_dir/CHANGELOG.md" ] && cp "$mod_dir/CHANGELOG.md" "$stage/"
-              cp "$mod_dir"/build/*.dll "$stage/"
+          echo "pkg_name=$PKG_NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "dll_path=dist/$MOD_DIR/ForWhomTheBellTolls.dll" >> "$GITHUB_OUTPUT"
+          echo "zip_path=dist/${PKG_NAME}-${VERSION}.zip" >> "$GITHUB_OUTPUT"
 
-              zip_path="$PWD/dist/${pkg_name}-${version}.zip"
-              (cd "$stage" && zip -qr "$zip_path" .)
-              echo "Packaged Thunderstore zip: dist/${pkg_name}-${version}.zip"
-              unzip -l "$zip_path"
+      - name: Publish GitHub Release for ForWhomTheBellTolls
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PKG_NAME: ${{ steps.build_for_whom_the_bell_tolls.outputs.pkg_name }}
+          VERSION: ${{ steps.build_for_whom_the_bell_tolls.outputs.version }}
+          DLL_PATH: ${{ steps.build_for_whom_the_bell_tolls.outputs.dll_path }}
+          ZIP_PATH: ${{ steps.build_for_whom_the_bell_tolls.outputs.zip_path }}
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          TAG="${PKG_NAME}-v${VERSION}"
+          TITLE="For Whom the Bell Tolls v${VERSION}"
+          NOTES=$(printf 'Automated build of **For Whom the Bell Tolls** v%s.\n\n### Downloads\n- `%s` — standalone plugin DLL for manual BepInEx installation\n- `%s` — Thunderstore / r2modman package archive\n' \
+            "$VERSION" "ForWhomTheBellTolls.dll" "${PKG_NAME}-${VERSION}.zip")
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            SHOULD_UPDATE="false"
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+              SHOULD_UPDATE="true"
+            elif git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null && [ -n "$(git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA" -- ForWhomTheBellTolls/)" ]; then
+              SHOULD_UPDATE="true"
             fi
-          done
+
+            if [ "$SHOULD_UPDATE" = "true" ]; then
+              echo "Updating existing release $TAG..."
+              gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" \
+                -f sha="${GITHUB_SHA}" \
+                -F force=true
+              gh release upload "$TAG" "$DLL_PATH" "$ZIP_PATH" --clobber
+            else
+              echo "Release $TAG already exists and ForWhomTheBellTolls/ was unchanged; skipping."
+            fi
+          else
+            echo "Creating release $TAG..."
+            gh release create "$TAG" "$DLL_PATH" "$ZIP_PATH" \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes "$NOTES"
+          fi
 
       - name: Upload built DLLs and Thunderstore packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: valheim-mods-build
           path: dist/
