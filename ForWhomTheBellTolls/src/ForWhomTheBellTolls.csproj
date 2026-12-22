@@ -4,7 +4,7 @@
     <AssemblyName>ForWhomTheBellTolls</AssemblyName>
     <RootNamespace>ForWhomTheBellTolls</RootNamespace>
     <LangVersion>latest</LangVersion>
-    <OutputPath>$(MSBuildThisFileDirectory)../ForWhomTheBellTolls/</OutputPath>
+    <OutputPath>$(MSBuildThisFileDirectory)../build/</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateDependencyFile>false</GenerateDependencyFile>
     <DebugType>none</DebugType>

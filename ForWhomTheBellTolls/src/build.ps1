@@ -1,7 +1,7 @@
 param(
     [string]$ValheimManagedDir = "D:\SteamLibrary\steamapps\common\Valheim\valheim_Data\Managed",
     [string]$BepInExCoreDir = (Join-Path $env:APPDATA "Thunderstore Mod Manager\DataFolder\Valheim\profiles\Default\BepInEx\core"),
-    [string]$OutFile = (Join-Path (Split-Path -Parent $PSScriptRoot) "ForWhomTheBellTolls\ForWhomTheBellTolls.dll")
+    [string]$OutFile = (Join-Path (Split-Path -Parent $PSScriptRoot) "build\ForWhomTheBellTolls.dll")
 )
 
 $ErrorActionPreference = "Stop"
